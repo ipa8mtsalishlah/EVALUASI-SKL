@@ -343,7 +343,7 @@ function call(fn, ...args) {
 
 function callRemote_(fn, args) {
   return new Promise((resolve, reject) => {
-    const requestId = 'skl_' + (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '_' + (++API_REQUEST_COUNTER));
+    const requestId = 'skl_' + Date.now().toString(36) + '_' + (++API_REQUEST_COUNTER);
     const iframe = document.createElement('iframe');
     iframe.name = 'skl_api_frame_' + requestId;
     iframe.style.display = 'none';
@@ -387,10 +387,7 @@ window.addEventListener('message', event => {
   const data = event.data;
   if (!data || data.type !== 'SKL_API_RESPONSE' || !data.requestId) return;
   const pending = API_PENDING[data.requestId];
-  // Apps Script doPost returns an HTML document that calls window.top.postMessage().
-  // In that case event.source is the top window, not the hidden target iframe.
-  // Match the unique requestId instead of requiring the iframe as event.source.
-  if (!pending) return;
+  if (!pending) return; // requestId is unique and is the response correlation key; HtmlService may emit from a nested sandbox frame.
 
   clearTimeout(pending.timeout);
   delete API_PENDING[data.requestId];
@@ -424,7 +421,7 @@ async function loadStudentDirectory() {
 
     msg(
       'loginMsg',
-      'Gagal memuat daftar kelas: ' + (e && e.message ? e.message : String(e)) + '. Periksa deployment dan koneksi API Apps Script.',
+      'Gagal memuat daftar kelas: ' + (e && e.message ? e.message : String(e)),
       true
     );
   }
