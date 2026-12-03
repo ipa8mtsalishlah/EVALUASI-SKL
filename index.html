@@ -323,7 +323,83 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 </header><main class="wrap"><section id="loginView" class="login card"><h1>Selamat datang</h1><p class="muted">Silakan masuk sesuai peran Anda.</p><div class="tabs"><button class="secondary" onclick="showLogin('student')">Siswa</button><button class="secondary" onclick="showLogin('staff')">Wali kelas / Admin</button></div><div id="studentLogin"><label>Pilih kelas</label><select id="sClass" onchange="loadStudentNames()"><option value="">Memuat daftar kelas...</option></select><label>Pilih nama siswa</label><select id="sName" disabled><option value="">Pilih kelas terlebih dahulu</option></select><button style="width:100%;margin-top:16px" onclick="studentLogin()">Masuk sebagai siswa</button></div><div id="staffLogin" class="hidden"><label>Username</label><input id="uName" autocomplete="username"><label>PIN wali kelas / Password admin</label><input id="uPass" type="password" autocomplete="current-password" placeholder="Masukkan PIN 6 digit atau password admin"><p class="muted" style="font-size:12px">Siswa tidak memerlukan PIN. PIN hanya untuk wali kelas.</p><button style="width:100%;margin-top:16px" onclick="staffLogin()">Masuk</button></div><div id="loginMsg"></div></section><section id="appView" class="hidden"><div class="row"><div><h1 id="pageTitle">Dashboard</h1><div class="muted" id="pageSub"></div></div><div class="row"><input id="period" type="month" style="width:auto" onchange="reloadData()"><button class="secondary" onclick="logout()">Keluar</button></div></div><div id="studentPanel" class="hidden"></div><div id="staffPanel" class="hidden"></div></section></main><div class="footer">MTs Terpadu Al Ishlah · Sistem Evaluasi Ketercapaian SKL</div>
 <script>
 let TOKEN='',ME=null,APP=null,LOGIN_MODE='student',STUDENT_DIRECTORY=[];const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function call(fn,...args){return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||e)))[fn](...args));}
+const API_URL = 'https://script.google.com/macros/s/AKfycbzVKYhSdue1tbqXE2s2ZBACQpvEuDwrUbLJy93SnSmF6PTwxY2MQrj2_u3zfMotskXumw/exec';
+const API_PENDING = Object.create(null);
+let API_REQUEST_COUNTER = 0;
+
+function call(fn, ...args) {
+  // Apps Script page: use the native bridge (fast and same-origin).
+  if (typeof google !== 'undefined' && google.script && google.script.run) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))))
+        [fn](...args);
+    });
+  }
+  // GitHub Pages: send the same function call to the Apps Script API.
+  return callRemote_(fn, args);
+}
+
+function callRemote_(fn, args) {
+  return new Promise((resolve, reject) => {
+    const requestId = 'skl_' + (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + '_' + (++API_REQUEST_COUNTER));
+    const iframe = document.createElement('iframe');
+    iframe.name = 'skl_api_frame_' + requestId;
+    iframe.style.display = 'none';
+    iframe.setAttribute('aria-hidden', 'true');
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = API_URL;
+    form.target = iframe.name;
+    form.enctype = 'application/x-www-form-urlencoded';
+    form.style.display = 'none';
+
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = 'payload';
+    field.value = JSON.stringify({ requestId, fn, args });
+    form.appendChild(field);
+
+    const timeout = setTimeout(() => {
+      delete API_PENDING[requestId];
+      iframe.remove();
+      form.remove();
+      reject(new Error('Server tidak merespons. Periksa koneksi atau deployment Apps Script.'));
+    }, 45000);
+
+    API_PENDING[requestId] = {
+      iframe,
+      resolve,
+      reject,
+      timeout,
+      form
+    };
+
+    document.body.appendChild(iframe);
+    document.body.appendChild(form);
+    form.submit();
+  });
+}
+
+window.addEventListener('message', event => {
+  const data = event.data;
+  if (!data || data.type !== 'SKL_API_RESPONSE' || !data.requestId) return;
+  const pending = API_PENDING[data.requestId];
+  // Apps Script doPost returns an HTML document that calls window.top.postMessage().
+  // In that case event.source is the top window, not the hidden target iframe.
+  // Match the unique requestId instead of requiring the iframe as event.source.
+  if (!pending) return;
+
+  clearTimeout(pending.timeout);
+  delete API_PENDING[data.requestId];
+  pending.iframe.remove();
+  pending.form.remove();
+
+  if (data.ok) pending.resolve(data.data);
+  else pending.reject(new Error(data.error || 'Permintaan gagal diproses.'));
+});
 
 
 
@@ -348,7 +424,7 @@ async function loadStudentDirectory() {
 
     msg(
       'loginMsg',
-      'Daftar siswa belum siap. Admin perlu menjalankan initializeSystem() pada Apps Script.',
+      'Gagal memuat daftar kelas: ' + (e && e.message ? e.message : String(e)) + '. Periksa deployment dan koneksi API Apps Script.',
       true
     );
   }
@@ -605,373 +681,122 @@ function renderStaff() {
   $('studentPanel').classList.add('hidden');
   $('staffPanel').classList.remove('hidden');
 
-  $('pageTitle').textContent =
-    ME.role === 'ADMIN'
-      ? 'Dashboard Ketercapaian SKL Karakter'
-      : 'Dashboard Ketercapaian SKL Karakter';
+  $('pageTitle').textContent = 'Dashboard Ketercapaian SKL Karakter';
+  $('pageSub').textContent = (ME.role === 'ADMIN' ? 'Seluruh madrasah' : 'Kelas ' + ME.class) + ' · ' + APP.period;
 
-  $('pageSub').textContent =
-    (ME.role === 'ADMIN' ? 'Seluruh madrasah' : 'Kelas ' + ME.class)
-    + ' · ' + APP.period;
-
-  const d = APP.dashboard;
-
-  const attitudeNames = [
-    'Religius',
-    'Percaya Diri',
-    'Disiplin',
-    'Mandiri',
-    'Tanggung Jawab',
-    'Santun',
-    'Peduli',
-    'Jujur'
-  ];
-
-  const findAspect = key =>
-    (d.byAspect || []).find(x =>
-      String(x.aspect).toUpperCase().includes(key)
-    );
-
+  const d = APP.dashboard || {};
+  const attitudeNames = ['Religius', 'Percaya Diri', 'Disiplin', 'Mandiri', 'Tanggung Jawab', 'Santun', 'Peduli', 'Jujur'];
+  const toPct = value => value == null ? null : Math.max(0, Math.min(100, Number(value) / 4 * 100));
+  const fmt = value => value == null ? '—' : toPct(value).toFixed(1) + '%';
+  const pctFmt = value => value == null ? 'Belum ada data' : Number(value).toFixed(1) + '%';
+  const colorPct = value => value == null ? '#94a3b8' : value >= 90 ? '#16845b' : value >= 80 ? '#2563eb' : value >= 70 ? '#d97706' : '#dc6262';
+  const colorAvg = value => colorPct(toPct(value));
+  const findAspect = key => (d.byAspect || []).find(x => String(x.aspect || '').toUpperCase().includes(key));
   const skill = findAspect('KETERAMPILAN');
   const attitude = findAspect('SIKAP');
+  const overallValues = [skill, attitude].filter(x => x && x.average != null).map(x => toPct(x.average));
+  const overall = overallValues.length ? overallValues.reduce((a, b) => a + b, 0) / overallValues.length : null;
 
-  const toPct = v =>
-    v == null ? null : Math.max(0, Math.min(100, v / 4 * 100));
-
-  const fmt = v =>
-    v == null ? '—' : toPct(v).toFixed(1) + '%';
-
-  const color = v => {
-    const p = toPct(v);
-    return p == null ? '#94a3b8' :
-      p >= 90 ? '#16845b' :
-      p >= 80 ? '#2563eb' :
-      p >= 70 ? '#e6a126' : '#dc6262';
-  };
-  const overallValues = [skill, attitude]
-    .filter(x => x && x.average != null)
-    .map(x => toPct(x.average));
-
-  const overall = overallValues.length
-    ? overallValues.reduce((a, b) => a + b, 0) / overallValues.length
-    : null;
-
-  const progress = (value) => {
+  const progress = value => {
     const p = toPct(value);
-    return `
-      <div style="height:11px;background:#e2e8f0;border-radius:20px;overflow:hidden">
-        <div style="height:100%;width:${p || 0}%;background:${color(value)};border-radius:20px"></div>
-      </div>`;
+    return `<div style="height:11px;background:#e2e8f0;border-radius:20px;overflow:hidden"><div style="height:100%;width:${p || 0}%;background:${colorAvg(value)};border-radius:20px"></div></div>`;
   };
-
   const aspectCard = (name, data, icon, theme) => `
-    <div class="card" style="background:${theme};min-height:155px">
-      <div style="font-size:16px;font-weight:700;margin-bottom:12px">
-        ${icon} ${name}
-      </div>
-      <div style="font-size:32px;font-weight:800;color:${color(data?.average)}">
-        ${fmt(data?.average)}
-      </div>
-      <div style="margin-top:12px">
-        ${progress(data?.average)}
-      </div>
-      <p class="muted" style="margin-top:10px">
-        ${name === 'Keterampilan'
-          ? 'Capaian aspek keterampilan'
-          : 'Capaian aspek sikap (8 indikator)'}
-      </p>
+    <div class="card" style="background:${theme};min-height:145px">
+      <div style="font-size:16px;font-weight:700;margin-bottom:12px">${icon} ${name}</div>
+      <div style="font-size:30px;font-weight:800;color:${colorAvg(data?.average)}">${fmt(data?.average)}</div>
+      <div style="margin-top:12px">${progress(data?.average)}</div>
+      <p class="muted" style="margin-top:10px">${name === 'Keterampilan' ? 'Capaian aspek keterampilan' : 'Capaian aspek sikap'}</p>
     </div>`;
 
   const attitudeRows = attitudeNames.map(name => {
-    const item = (d.byAttitude || []).find(x =>
-      String(x.indicator).trim().toLowerCase() === name.toLowerCase()
-    );
-
-    return `
-      <div style="display:grid;grid-template-columns:125px 1fr 60px;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #e2e8f0">
-        <span style="font-size:13px">${esc(name)}</span>
-        ${progress(item?.average)}
-        <b style="text-align:right;color:${color(item?.average)}">
-          ${fmt(item?.average)}
-        </b>
-      </div>`;
+    const item = (d.byAttitude || []).find(x => String(x.indicator || '').trim().toLowerCase() === name.toLowerCase());
+    return `<div style="display:grid;grid-template-columns:125px 1fr 75px;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #e2e8f0">
+      <span style="font-size:13px">${esc(name)}</span>${progress(item?.average)}
+      <b style="text-align:right;color:${colorAvg(item?.average)}">${fmt(item?.average)}</b>
+    </div>`;
   }).join('');
 
   const indicatorRows = (d.byIndicator || []).map(item => {
-
-    const percentage = item.percent;
-
-    const getColor = value => {
-      if (value == null) return '#94a3b8';
-      if (value >= 90) return '#138A78';
-      if (value >= 80) return '#2563eb';
-      if (value >= 70) return '#d97706';
-      return '#dc2626';
-    };
-
-    const formatPercent = value =>
-      value == null ? 'Belum ada data' : value.toFixed(1) + '%';
-
-    const classCells = (item.byClass || []).map(c => `
-      <td style="text-align:center;color:${getColor(c.percent)};font-weight:700">
-        ${formatPercent(c.percent)}
-      </td>
-    `).join('');
-
-    return `
-      <tr>
-        <td>${esc(item.id)}</td>
-        <td>
-          <b>${esc(item.indicator || '-')}</b>
-          <div class="muted">${esc(item.aspect || '')}</div>
-        </td>
-        <td style="text-align:center;color:${getColor(percentage)};font-weight:700">
-          ${formatPercent(percentage)}
-        </td>
-        ${classCells}
-      </tr>
-    `;
-
+    const classCells = (item.byClass || []).map(c => `<td style="text-align:center;color:${colorPct(c.percent)};font-weight:700">${pctFmt(c.percent)}</td>`).join('');
+    return `<tr>
+      <td>${esc(item.id || '')}</td>
+      <td><b>${esc(item.indicator || '-')}</b><div class="muted">${esc(item.aspect || '')}</div></td>
+      <td style="text-align:center;color:${colorPct(item.percent)};font-weight:700">${pctFmt(item.percent)}</td>
+      ${classCells}
+    </tr>`;
   }).join('');
 
-  const indicatorClassHeaders = (d.classes || []).map(c =>
-    `<th style="text-align:center">${esc(c.class)}</th>`
-  ).join('');
-  const classRows = (d.classes || []).map(c => `
-    <tr>
-      <td>${esc(c.class)}</td>
-      <td>${c.submitted}/${c.total}</td>
-      <td style="color:${color(c.keterampilan)};font-weight:700">
-        ${fmt(c.keterampilan)}
-      </td>
-      <td style="color:${color(c.sikap)};font-weight:700">
-        ${fmt(c.sikap)}
-      </td>
-    </tr>`).join('');
+  const indicatorClassHeaders = (d.classes || []).map(c => `<th style="text-align:center">${esc(c.class)}</th>`).join('');
+  const classRows = (d.classes || []).map(c => `<tr>
+    <td>${esc(c.class)}</td><td>${c.submitted}/${c.total}</td>
+    <td style="color:${colorAvg(c.keterampilan)};font-weight:700">${fmt(c.keterampilan)}</td>
+    <td style="color:${colorAvg(c.sikap)};font-weight:700">${fmt(c.sikap)}</td>
+  </tr>`).join('');
 
-  let html = `
-<div class="dashboard-layout">
-
-  
-<aside class="sidebar" id="mainSidebar">
-
-  <div class="sidebar-title">
-    <img
-      src="https://lh3.googleusercontent.com/d/1ENLlpMAWHHtnSadU9_EH8O2Ady1KsdUY"
-      alt="Logo Al Ishlah"
-      style="width:55px;height:55px;object-fit:contain;background:white;border-radius:10px;padding:4px">
-
-    <div style="margin-top:12px">
-      MTs TERPADU AL ISHLAH
-    </div>
-
-    <small>Sistem Evaluasi SKL</small>
-  </div>
-
-  
-<nav class="sidebar-menu">
-
-  <button class="active" type="button"
-    onclick="document.querySelector('.dashboard-content').scrollTo({top:0,behavior:'smooth'})">
-    ◫ Dashboard
-  </button>
-
-  <button type="button"
-    onclick="document.getElementById('studentsSection').scrollIntoView({behavior:'smooth'})">
-    👥 Data Siswa
-  </button>
-
-  <button type="button"
-    onclick="document.getElementById('assessmentSection')?.scrollIntoView({behavior:'smooth'})">
-    ▤ Penilaian SKL
-  </button>
-
-  <button type="button"
-    onclick="document.getElementById('analysisSection').scrollIntoView({behavior:'smooth'})">
-    ▥ Analisis
-  </button>
-
-  <button type="button"
-    onclick="document.getElementById('historySection')?.scrollIntoView({behavior:'smooth'})">
-    ◷ Riwayat
-  </button>
-
-  <button type="button"
-    onclick="document.getElementById('settingsSection')?.scrollIntoView({behavior:'smooth'})">
-    ⚙ Pengaturan
-  </button>
-
-  <button type="button" onclick="logout()">
-    ↪ Keluar
-  </button>
-
-</nav>
-</aside>
-</aside>
-
-  <main class="dashboard-content">
-
-    
-
-<button
-  class="sidebar-toggle"
-  type="button"
-  onclick="document.getElementById('mainSidebar').classList.toggle('open')">
-  ☰ Menu
-</button>
-
-    <div class="grid">
-      <div class="metric">
-        <span class="muted">Total siswa</span>
-        <b>${d.totalStudents}</b>
+  const html = `
+  <div class="dashboard-layout">
+    <aside class="sidebar" id="mainSidebar">
+      <div class="sidebar-title">
+        <img src="https://lh3.googleusercontent.com/d/1ENLlpMAWHHtnSadU9_EH8O2Ady1KsdUY" alt="Logo Al Ishlah" style="width:55px;height:55px;object-fit:contain;background:white;border-radius:10px;padding:4px">
+        <div style="margin-top:12px">MTs TERPADU AL ISHLAH</div>
+        <small>Sistem Evaluasi SKL</small>
       </div>
-      <div class="metric">
-        <span class="muted">Sudah mengisi</span>
-        <b>${d.submitted}</b>
-        <span class="muted">
-          ${d.totalStudents ? (d.submitted / d.totalStudents * 100).toFixed(1) : 0}%
-        </span>
+      <nav class="sidebar-menu">
+        <button class="active" type="button" onclick="document.querySelector('.dashboard-content').scrollTo({top:0,behavior:'smooth'})">◫ Dashboard</button>
+        <button type="button" onclick="document.getElementById('studentsSection').scrollIntoView({behavior:'smooth'})">👥 Data Siswa</button>
+        <button type="button" onclick="document.getElementById('assessmentSection').scrollIntoView({behavior:'smooth'})">▤ Penilaian SKL</button>
+        <button type="button" onclick="document.getElementById('analysisSection').scrollIntoView({behavior:'smooth'})">▥ Analisis</button>
+        <button type="button" onclick="logout()">↪ Keluar</button>
+      </nav>
+    </aside>
+
+    <main class="dashboard-content">
+      <button class="sidebar-toggle" type="button" onclick="document.getElementById('mainSidebar').classList.toggle('open')">☰ Menu</button>
+      <div class="grid">
+        <div class="metric"><span class="muted">Total siswa</span><b>${d.totalStudents || 0}</b></div>
+        <div class="metric"><span class="muted">Sudah mengisi</span><b>${d.submitted || 0}</b><span class="muted">${d.totalStudents ? ((d.submitted || 0) / d.totalStudents * 100).toFixed(1) : 0}%</span></div>
+        <div class="metric"><span class="muted">Belum mengisi</span><b>${d.pending || 0}</b></div>
+        <div class="metric"><span class="muted">Rata-rata capaian</span><b>${overall == null ? '—' : overall.toFixed(1) + '%'}</b></div>
       </div>
-      <div class="metric">
-        <span class="muted">Belum mengisi</span>
-        <b>${d.pending}</b>
+
+      <div class="card" id="studentsSection">
+        <h2>👥 Data Siswa</h2>
+        <input type="search" id="studentSearch" placeholder="Cari nama atau kelas siswa..." oninput="renderStaffStudents()">
+        <div class="table-wrap"><table><thead><tr><th>Nama Siswa</th><th>Kelas</th><th>Detail</th></tr></thead><tbody id="staffStudentRows"></tbody></table></div>
       </div>
-      <div class="metric">
-        <span class="muted">Rata-rata capaian</span>
-        <b>${overall == null ? '—' : overall.toFixed(1) + '%'}</b>
+
+      <div class="card" id="assessmentSection">
+        <h2>🏅 Ketercapaian SKL Karakter</h2>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px">
+          ${aspectCard('Keterampilan', skill, '🔧', '#eff8ff')}
+          ${aspectCard('Sikap', attitude, '🌱', '#effaf3')}
+        </div>
       </div>
-    </div>
 
-    
-<div class="card" id="studentsSection">
-  <h2>👥 Data Siswa</h2>
+      <div class="card"><h2>⭐ Rincian 8 Indikator Sikap</h2>${attitudeRows}</div>
 
-  <input
-    type="search"
-    id="studentSearch"
-    placeholder="Cari nama atau kelas siswa..."
-    oninput="renderStaffStudents()">
-
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Nama Siswa</th>
-          <th>Kelas</th>
-          <th>Detail</th>
-        </tr>
-      </thead>
-      <tbody id="staffStudentRows"></tbody>
-    </table>
-  </div>
-</div>
-
-<div class="card" id="assessmentSection">
-  <h2>🏅 Ketercapaian SKL Karakter</h2>
-
-  <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px">
-    ${aspectCard('Keterampilan', skill, '🔧', '#eff8ff')}
-    ${aspectCard('Sikap', attitude, '🌱', '#effaf3')}
-  </div>
-</div>
-  <h2>👥 Data Siswa</h2>
-
-  <input
-    type="search"
-    id="studentSearch"
-    placeholder="Cari nama atau kelas siswa..."
-    oninput="renderStaffStudents()">
-
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Nama Siswa</th>
-          <th>Kelas</th>
-          <th>Detail</th>
-        </tr>
-      </thead>
-      <tbody id="staffStudentRows"></tbody>
-    </table>
-  </div>
-</div>
-<h2>🏅 Ketercapaian SKL Karakter</h2>
-      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px">
-        ${aspectCard('Keterampilan', skill, '🔧', '#eff8ff')}
-        ${aspectCard('Sikap', attitude, '🌱', '#effaf3')}
+      <div class="card" id="analysisSection">
+        <h2>📊 Analisis Ketercapaian 41 Indikator SKL</h2>
+        <p class="muted">Perbandingan ketercapaian setiap indikator pada tingkat madrasah dan masing-masing kelas.</p>
+        <div class="table-wrap"><table><thead><tr><th>ID SKL</th><th>Indikator</th><th>Madrasah</th>${indicatorClassHeaders}</tr></thead>
+        <tbody>${indicatorRows || `<tr><td colspan="${3 + (d.classes || []).length}" style="text-align:center">Belum ada data penilaian.</td></tr>`}</tbody></table></div>
       </div>
-    </div>
 
-    
-<!-- RINCIAN 8 INDIKATOR SIKAP -->
-<div class="card">
-  <h2>⭐ Rincian 8 Indikator Sikap</h2>
-  ${attitudeRows}
-</div>
+      <div class="card"><h2>📊 Monitoring per Kelas</h2><div class="table-wrap"><table>
+        <tr><th>Kelas</th><th>Pengisian</th><th>Keterampilan</th><th>Sikap</th></tr>${classRows}
+      </table></div></div>
 
-<!-- ANALISIS 41 INDIKATOR SKL -->
-<div class="card" id="analysisSection">
-  <h2>📊 Analisis Ketercapaian 41 Indikator SKL</h2>
-
-  <p class="muted">
-    Perbandingan ketercapaian setiap indikator pada tingkat madrasah dan masing-masing kelas.
-  </p>
-
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>ID SKL</th>
-          <th>Indikator</th>
-          <th>Madrasah</th>
-          ${indicatorClassHeaders}
-        </tr>
-      </thead>
-
-      <tbody>
-        ${indicatorRows || `
-          <tr>
-            <td colspan="${3 + (d.classes || []).length}"
-                style="text-align:center">
-              Belum ada data penilaian.
-            </td>
-          </tr>
-        `}
-      </tbody>
-    </table>
-  </div>
-</div>
-    <div class="card">
-      <h2>📊 Monitoring per Kelas</h2>
-      <div class="table-wrap">
-        <table>
-          <tr>
-            <th>Kelas</th>
-            <th>Pengisian</th>
-            <th>Keterampilan</th>
-            <th>Sikap</th>
-          </tr>
-          ${classRows}
-        </table>
+      <div class="card"><h2>ℹ️ Keterangan Capaian</h2>
+        <p>🟢 ≥ 90% : Sangat Baik</p><p>🔵 80–89% : Baik</p><p>🟠 70–79% : Cukup</p><p>🔴 &lt; 70% : Perlu Pendampingan</p>
+        <p class="muted">Capaian dihitung berdasarkan skor 1–4 dan dikonversi menjadi persentase.</p>
       </div>
-    </div>
+      <div id="detail"></div>
+    </main>
+  </div>`;
 
-    <div class="card">
-      <h2>ℹ️ Keterangan Capaian</h2>
-      <p>🟢 ≥ 90% : Sangat Baik</p>
-      <p>🔵 80–89% : Baik</p>
-      <p>🟠 70–79% : Cukup</p>
-      <p>🔴 < 70% : Perlu Pendampingan</p>
-      <p class="muted">Capaian dihitung berdasarkan skor 1–4 dan dikonversi menjadi persentase.</p>
-    </div>
- <div id="detail"></div>
-</main>
-</div>
-`;
   $('staffPanel').innerHTML = html;
-
-// Tampilkan daftar siswa
-renderStaffStudents();
+  renderStaffStudents();
 }
 function renderStaffStudents() {
   const students = APP.students || [];
@@ -1019,5 +844,4 @@ $('detail').scrollIntoView({
 }
 function correctionForm(studentId,indicatorId,oldScore,indicator){const v=prompt(`Koreksi skor untuk: ${indicator}\nSkor saat ini: ${oldScore}\nMasukkan skor baru (1-4):`,String(oldScore));if(v===null)return;const reason=prompt('Alasan koreksi (wajib):');if(reason===null||!reason.trim())return alert('Alasan koreksi wajib diisi.');call('correctScore',TOKEN,$('period').value,studentId,indicatorId,Number(v),reason).then(r=>{alert(r.message);openStudent(studentId);reloadData();}).catch(e=>alert(e.message));}
 async function logout(){try{await call('logout',TOKEN)}catch(e){}TOKEN='';ME=null;APP=null;$('appView').classList.add('hidden');$('loginView').classList.remove('hidden');$('headUser').textContent='';showLogin('student');}
-window.addEventListener('load',loadStudentDirectory);
 </script></body></html>
